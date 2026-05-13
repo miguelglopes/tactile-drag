@@ -1,0 +1,14 @@
+.tactile-drag-overlay {
+    background-color: transparent;
+}
+
+.tactile-drag-cell {
+    background-color: rgba(128, 128, 255, 0.18);
+    border: 2px solid rgba(128, 128, 255, 0.55);
+    border-radius: 6px;
+}
+
+.tactile-drag-cell-hover {
+    background-color: rgba(128, 128, 255, 0.45);
+    border: 2px solid rgba(180, 180, 255, 0.95);
+}

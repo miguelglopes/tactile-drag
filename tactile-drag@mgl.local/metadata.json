@@ -1,0 +1,8 @@
+{
+    "uuid": "tactile-drag@mgl.local",
+    "name": "Tactile Drag",
+    "description": "Mouse drag-to-tile companion for Tactile. Drag a window to the top edge of the screen to reveal Tactile's grid; release on a cell to snap. Hold Shift while in the grid to extend the snap across multiple cells. Reads the grid layout from Tactile's own settings.",
+    "shell-version": ["49", "50"],
+    "url": "https://github.com/miguelglopes/tactile-drag",
+    "version": 1
+}
