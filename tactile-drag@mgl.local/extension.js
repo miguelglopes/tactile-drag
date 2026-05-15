@@ -9,6 +9,8 @@ import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 const TACTILE_UUID = "tactile@lundal.io";
 const POLL_INTERVAL_MS = 16;
 const TOP_EDGE_THRESHOLD_PX = 10;
+const RETRY_INTERVAL_MS = 20;
+const RETRY_MAX_ATTEMPTS = 5;
 const SHIFT_MASK = Clutter.ModifierType.SHIFT_MASK;
 const MOVE_OPS = new Set(
     [
@@ -28,6 +30,10 @@ function sumUntil(arr, n) {
     let s = 0;
     for (let i = 0; i < n; i++) s += arr[i];
     return s;
+}
+
+function isAlive(window) {
+    return !!(window && window.get_compositor_private && window.get_compositor_private());
 }
 
 function loadTactileSettings() {
@@ -103,10 +109,8 @@ export default class TactileDragExtension extends Extension {
             GLib.Source.remove(this._pollSourceId);
             this._pollSourceId = 0;
         }
-        if (this._retrySourceId) {
-            GLib.Source.remove(this._retrySourceId);
-            this._retrySourceId = 0;
-        }
+        this._cancelRetry();
+        this._clearDraggedWindow();
         this._destroyOverlay();
         if (this._mutterSettings && typeof this._origEdgeTiling === "boolean") {
             this._mutterSettings.set_boolean("edge-tiling", this._origEdgeTiling);
@@ -114,13 +118,15 @@ export default class TactileDragExtension extends Extension {
         this._tactileSettings = null;
         this._mutterSettings = null;
         this._origEdgeTiling = undefined;
-        this._draggedWindow = null;
     }
 
     _onGrabBegin(window, op) {
         if (!window || !isMoveOp(op)) return;
         if (!this._tactileSettings) return;
+        this._cancelRetry();
+        this._clearDraggedWindow();
         this._draggedWindow = window;
+        this._draggedUnmanagedId = window.connect("unmanaged", () => this._abortDrag());
         this._armed = false;
         this._anchorCell = null;
         this._currentCell = null;
@@ -142,13 +148,37 @@ export default class TactileDragExtension extends Extension {
         const anchor = this._anchorCell;
         const current = this._currentCell;
         this._destroyOverlay();
-        this._draggedWindow = null;
+        this._clearDraggedWindow();
         this._armed = false;
         this._anchorCell = null;
         this._currentCell = null;
-        if (armed && current) {
+        if (armed && current && isAlive(window)) {
             this._snapWindow(window, this._rectFromCells(anchor, current));
         }
+    }
+
+    _abortDrag() {
+        if (this._pollSourceId) {
+            GLib.Source.remove(this._pollSourceId);
+            this._pollSourceId = 0;
+        }
+        this._destroyOverlay();
+        this._clearDraggedWindow();
+        this._armed = false;
+        this._anchorCell = null;
+        this._currentCell = null;
+    }
+
+    _clearDraggedWindow() {
+        if (this._draggedWindow && this._draggedUnmanagedId) {
+            try {
+                this._draggedWindow.disconnect(this._draggedUnmanagedId);
+            } catch (_e) {
+                // Window already unmanaged; handler is gone with it.
+            }
+        }
+        this._draggedUnmanagedId = 0;
+        this._draggedWindow = null;
     }
 
     _poll() {
@@ -323,27 +353,48 @@ export default class TactileDragExtension extends Extension {
     }
 
     _snapWindow(window, b) {
+        this._cancelRetry();
+        if (!isAlive(window)) return;
+
         if (typeof window.get_maximize_flags === "function") {
             if (window.get_maximize_flags()) window.set_unmaximize_flags(Meta.MaximizeFlags.BOTH);
-            window.move_resize_frame(true, b.tx, b.ty, b.tw, b.th);
-        } else {
-            if (window.get_maximized && window.get_maximized()) window.unmaximize(Meta.MaximizeFlags.BOTH);
-            window.move_resize_frame(true, b.tx, b.ty, b.tw, b.th);
+        } else if (window.get_maximized && window.get_maximized()) {
+            window.unmaximize(Meta.MaximizeFlags.BOTH);
         }
-        if (this._retrySourceId) GLib.Source.remove(this._retrySourceId);
+        window.move_resize_frame(true, b.tx, b.ty, b.tw, b.th);
+
+        this._retryWindow = window;
+        this._retryUnmanagedId = window.connect("unmanaged", () => this._cancelRetry());
         let attempts = 1;
-        this._retrySourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20, () => {
-            const rect = window.get_frame_rect();
-            if (attempts >= 5) {
-                this._retrySourceId = 0;
+        this._retrySourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RETRY_INTERVAL_MS, () => {
+            const w = this._retryWindow;
+            if (!isAlive(w) || attempts >= RETRY_MAX_ATTEMPTS) {
+                this._cancelRetry();
                 return GLib.SOURCE_REMOVE;
             }
+            const rect = w.get_frame_rect();
             if (rect.x !== b.tx || rect.y !== b.ty || rect.width !== b.tw || rect.height !== b.th) {
-                if (attempts % 2 === 1) window.move_frame(true, b.tx, b.ty);
-                else window.move_resize_frame(true, b.tx, b.ty, b.tw, b.th);
+                if (attempts % 2 === 1) w.move_frame(true, b.tx, b.ty);
+                else w.move_resize_frame(true, b.tx, b.ty, b.tw, b.th);
             }
             attempts += 1;
             return GLib.SOURCE_CONTINUE;
         });
+    }
+
+    _cancelRetry() {
+        if (this._retrySourceId) {
+            GLib.Source.remove(this._retrySourceId);
+            this._retrySourceId = 0;
+        }
+        if (this._retryWindow && this._retryUnmanagedId) {
+            try {
+                this._retryWindow.disconnect(this._retryUnmanagedId);
+            } catch (_e) {
+                // Window already unmanaged; handler is gone with it.
+            }
+        }
+        this._retryUnmanagedId = 0;
+        this._retryWindow = null;
     }
 }
